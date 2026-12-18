@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://engkelnaggar.github.io/ENGKEINaggar.github.io/sitemap.xml
