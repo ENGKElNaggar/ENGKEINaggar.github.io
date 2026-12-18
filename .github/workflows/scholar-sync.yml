@@ -1,0 +1,119 @@
+
+name: Google Scholar Sync and Deploy
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  sync-and-deploy:
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Update Google Scholar metrics
+        env:
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
+        run: |
+          python3 <<'PY'
+          import os
+          import json
+          import re
+          import urllib.request
+          import urllib.parse
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          try:
+              params = urllib.parse.urlencode({
+                  "engine": "google_scholar_author",
+                  "author_id": "gVhllLsAAAAJ",
+                  "hl": "en",
+                  "api_key": os.environ["SERPAPI_KEY"]
+              })
+
+              url = "https://serpapi.com/search.json?" + params
+
+              with urllib.request.urlopen(url, timeout=60) as response:
+                  data = json.load(response)
+
+              metrics = {}
+              for item in data["cited_by"]["table"]:
+                  metrics.update(item)
+
+              citations = metrics["citations"]["all"]
+              hindex = metrics["h_index"]["all"]
+
+              if type(citations) is not int or type(hindex) is not int:
+                  raise ValueError("Invalid metrics")
+              if not 0 <= hindex <= citations:
+                  raise ValueError("Invalid metrics")
+
+              path = Path("index.html")
+              html = path.read_text(encoding="utf-8")
+
+              date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+              updated, count = re.subn(
+                  r'(?: title="Scholar last updated [^"]*")?>[\d,]+ Citations · h-index \d+ ↗',
+                  f' title="Scholar last updated {date}">{citations} Citations · h-index {hindex} ↗',
+                  html
+              )
+
+              if count != 1:
+                  raise ValueError("Scholar badge not uniquely found")
+
+              path.write_text(updated, encoding="utf-8")
+              print(f"Updated: {citations} citations, h-index {hindex}")
+
+          except Exception:
+              print("::warning::Scholar synchronization failed. Keeping existing metrics.")
+          PY
+
+      - name: Save updated metrics
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add index.html
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Google Scholar metrics"
+            git push
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Prepare website
+        run: |
+          mkdir -p _site
+          cp index.html _site/
+
+      - name: Upload website
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4
